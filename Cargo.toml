@@ -1,0 +1,17 @@
+[package]
+name = "zonegen2100"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ratatui = "0.30.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+wz-maplib = { git = "https://github.com/Warzone2100/wzmapeditor", rev = "5b00a7798b24b358213de9855bdbbc01c917a7bb", version = "0.9.3" }
+
+# The generator is noticeably slow unoptimised; keep debug builds usable.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
