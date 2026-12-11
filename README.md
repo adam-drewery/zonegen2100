@@ -105,16 +105,17 @@ GitHub Actions builds and tests every push on Linux and Windows. On `master` it 
 `docs/screenshot.svg` from the real UI (using the settings in `docs/screenshot.json`) and
 commits it when it has changed, so the picture above stays current.
 
-To publish a release, push a version tag:
+Every push to `master` that passes the tests is also released automatically, with
+Linux and Windows downloads attached. The patch version counts up by itself: v0.1.1, v0.1.2,
+and so on. Set the major and minor version in `Cargo.toml` when you want to move on. Changing
+it to `0.2.0` makes the next release v0.2.0, then v0.2.1, and so on. The patch number only
+lives in the release tags, so nothing gets committed back. `zonegen2100 --version` shows which
+build you have.
 
-```
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-The Release workflow then builds `zonegen2100-v0.2.0-x86_64-unknown-linux-musl.tar.gz` and
-`zonegen2100-v0.2.0-x86_64-pc-windows-msvc.zip` and attaches them to a new release with
-generated notes.
+The packages are `zonegen2100-v<version>-x86_64-unknown-linux-musl.tar.gz` (a static Linux
+binary) and `zonegen2100-v<version>-x86_64-pc-windows-msvc.zip`. Running the Release workflow
+by hand from the Actions tab builds them without publishing anything, unless you tick
+"publish".
 
 ## Map format
 

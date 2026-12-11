@@ -1,29 +1,68 @@
 name: Release
 
-# Push a tag such as v0.2.0 to build Linux and Windows binaries and publish
-# them on the Releases page. Running this by hand from the Actions tab with
-# no tag only builds the packages (to try them out) and publishes nothing.
+# Builds Linux and Windows binaries and publishes them on the Releases page.
+#
+# CI calls this after the tests pass on every push to master. The version is
+# major.minor from Cargo.toml, and the patch counts up by itself: one more
+# than the newest vMAJOR.MINOR.* release, or Cargo.toml's own patch if that
+# is higher (so setting 0.2.0 in Cargo.toml makes the next release v0.2.0).
+#
+# Run it by hand from the Actions tab to build the packages without
+# publishing anything (tick "publish" to release the chosen commit).
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Tag to release (e.g. v0.2.0). Leave empty to only build."
-        required: false
-        default: ""
+      publish:
+        description: "Publish a release (otherwise only build the packages)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
 
 jobs:
+  version:
+    name: Work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - id: v
+        name: Next version
+        run: |
+          set -euo pipefail
+          # This commit was released already (a re-run): keep its version.
+          existing=$(git tag --points-at HEAD -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1)
+          if [ -n "$existing" ]; then
+            version=${existing#v}
+          else
+            base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' Cargo.toml | head -n 1)
+            IFS=. read -r major minor patch <<< "$base"
+            last=$(git tag -l "v$major.$minor.*" | sed "s/^v$major\.$minor\.//" | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)
+            if [ -n "$last" ] && [ $((last + 1)) -gt "$patch" ]; then
+              patch=$((last + 1))
+            fi
+            version="$major.$minor.$patch"
+          fi
+          echo "Version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +78,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust
@@ -48,12 +89,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      - name: Stamp the version
+        # Only in this build: the patch number isn't committed back.
+        run: |
+          sed -i '0,/^version = ".*"/s//version = "'"$VERSION"'"/' Cargo.toml
+          cargo update --workspace --offline
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Check the version
+        run: |
+          "target/${{ matrix.target }}/release/${{ matrix.exe }}" --version
+          "target/${{ matrix.target }}/release/${{ matrix.exe }}" --version | grep -qx "zonegen2100 $VERSION"
       - name: Package
         run: |
-          version="${TAG:-dev-${GITHUB_SHA::7}}"
-          name="zonegen2100-${version}-${{ matrix.target }}"
+          name="zonegen2100-v${VERSION}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" README.md "dist/$name/"
           cd dist
@@ -71,9 +120,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish release
-    needs: build
-    if: github.event_name == 'push' || inputs.tag != ''
+    name: Publish v${{ needs.version.outputs.version }}
+    needs: [version, build]
+    if: inputs.publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -83,6 +132,7 @@ jobs:
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
           ls -l dist
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then

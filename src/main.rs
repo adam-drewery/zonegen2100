@@ -29,6 +29,7 @@ OPTIONS:
         --png              with --generate: also write a PNG preview next to each map
         --dump-config      print the effective settings as JSON and exit
         --screenshot <FILE>  save a picture of the UI (SVG, 150x46 cells) and exit
+    -V, --version          show the version
     -h, --help             show this help
 ";
 
@@ -53,6 +54,10 @@ fn run() -> Result<(), String> {
     while let Some(a) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
         match a.as_str() {
+            "-V" | "--version" => {
+                println!("zonegen2100 {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(());

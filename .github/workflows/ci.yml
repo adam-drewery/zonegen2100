@@ -66,3 +66,19 @@ jobs:
           # Someone may have pushed since this run started.
           git pull --rebase origin master
           git push origin HEAD:master
+
+  # Every push to master that passes the tests becomes a release, with the
+  # patch version bumped automatically (see release.yml). One at a time, so
+  # two quick pushes can't both take the same version number.
+  release:
+    name: Release
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    uses: ./.github/workflows/release.yml
+    with:
+      publish: true
