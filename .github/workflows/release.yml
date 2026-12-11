@@ -93,7 +93,8 @@ jobs:
         # Only in this build: the patch number isn't committed back.
         run: |
           sed -i '0,/^version = ".*"/s//version = "'"$VERSION"'"/' Cargo.toml
-          cargo update --workspace --offline
+          sed -i '/^name = "zonegen2100"$/{n;s/^version = ".*"/version = "'"$VERSION"'"/}' Cargo.lock
+          git diff --stat
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Check the version
