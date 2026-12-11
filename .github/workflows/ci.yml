@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Test
+        run: cargo test --release --locked
+
+  # Redraw the UI screenshot used in the README, and commit it if the UI has
+  # changed. Commits made with GITHUB_TOKEN don't start another workflow run.
+  screenshot:
+    name: Update screenshot
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: screenshot
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Draw the UI
+        run: cargo run --release --locked -- -c docs/screenshot.json --screenshot docs/screenshot.svg
+      - name: Commit if it changed
+        run: |
+          if [ -z "$(git status --porcelain -- docs/screenshot.svg)" ]; then
+            echo "Screenshot unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshot.svg
+          git commit -m "Update UI screenshot [skip ci]"
+          # Someone may have pushed since this run started.
+          git pull --rebase origin master
+          git push origin HEAD:master

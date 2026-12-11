@@ -295,12 +295,12 @@ fn draw_stats(f: &mut Frame, app: &App, area: Rect) {
         )
     };
 
+    let mut first = vec![k("Symmetry "), v(s.symmetry.clone()), k("   Tileset "), v(g.cfg.tileset.wz_name().into())];
+    if !app.hide_timing {
+        first.extend([k("   Generated in "), v(format!("{} ms", s.millis))]);
+    }
     let mut lines = vec![
-        Line::from(vec![
-            k("Symmetry "), v(s.symmetry.clone()),
-            k("   Tileset "), v(g.cfg.tileset.wz_name().into()),
-            k("   Generated in "), v(format!("{} ms", s.millis)),
-        ]),
+        Line::from(first),
         Line::from(oil_spans),
         Line::from(vec![
             k("Scavengers "),
@@ -382,8 +382,8 @@ fn draw_help(f: &mut Frame) {
         Line::from("  keep that symmetry. Asymmetric mode deliberately breaks it for one"),
         Line::from("  player: pick their slot as 'Favoured player' in the game lobby."),
         Line::from(""),
-        Line::from("Maps are saved as <players>c-<name>.wz. Put them in"),
-        Line::from("~/.local/share/warzone2100/maps (the default) and they show up in skirmish."),
+        Line::from("Maps are saved as <players>c-<name>.wz in Warzone's maps folder (the default)"),
+        Line::from("and show up in skirmish. See Output in the settings for where that is."),
         Line::from(""),
         Line::from("Press any key to close.".fg(DIM)),
     ];

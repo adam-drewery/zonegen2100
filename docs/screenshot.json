@@ -1,0 +1,14 @@
+{
+  "name": "Showcase",
+  "seed": 2100,
+  "width": 128,
+  "height": 128,
+  "players": 4,
+  "tileset": "Arizona",
+  "rivers": 1,
+  "lakes": 1,
+  "cities": 3,
+  "city_size": 6,
+  "start_city": "SomePlayers",
+  "roads": true
+}

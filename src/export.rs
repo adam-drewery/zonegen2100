@@ -7,8 +7,8 @@ use crate::mapgen::Generated;
 
 /// Expand a leading `~/` to the home directory.
 pub fn expand_home(p: &str) -> PathBuf {
-    if let Some(rest) = p.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\"))
+        && let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
     {
         return Path::new(&home).join(rest);
     }
@@ -36,7 +36,9 @@ fn settings_dir() -> Option<PathBuf> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().map(|h| Path::new(&h).join(".config")))?;
+        .or_else(|| std::env::var("HOME").ok().map(|h| Path::new(&h).join(".config")))
+        // Windows.
+        .or_else(|| std::env::var("APPDATA").ok().map(PathBuf::from))?;
     Some(base.join("zonegen2100"))
 }
 

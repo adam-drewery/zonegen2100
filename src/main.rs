@@ -28,6 +28,7 @@ OPTIONS:
     -n, --count <N>        with --generate: make N maps, seed, seed+1, ...
         --png              with --generate: also write a PNG preview next to each map
         --dump-config      print the effective settings as JSON and exit
+        --screenshot <FILE>  save a picture of the UI (SVG, 150x46 cells) and exit
     -h, --help             show this help
 ";
 
@@ -48,6 +49,7 @@ fn run() -> Result<(), String> {
     let mut dump = false;
     let mut png = false;
     let mut preset = None;
+    let mut shot: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
         match a.as_str() {
@@ -62,6 +64,7 @@ fn run() -> Result<(), String> {
             "-n" | "--count" => count = value("--count")?.parse().map_err(|e: std::num::ParseIntError| e.to_string())?,
             "--dump-config" => dump = true,
             "--png" => png = true,
+            "--screenshot" => shot = Some(PathBuf::from(value("--screenshot")?)),
             "-p" | "--preset" => preset = Some(value("--preset")?),
             other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
         }
@@ -90,6 +93,9 @@ fn run() -> Result<(), String> {
     if dump {
         println!("{}", serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?);
         return Ok(());
+    }
+    if let Some(path) = shot {
+        return ui::screenshot(cfg, &path, 150, 46);
     }
     if headless {
         for k in 0..count {

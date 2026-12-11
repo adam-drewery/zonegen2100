@@ -231,7 +231,7 @@ impl Opt {
             FavTrucks => "Extra trucks for the favoured player.",
             OthersOilPenalty => "Remove this many base oils from every other player (always leaves one).",
             ScavPressure => "Extra scavenger camps next to every other player, on top of Outposts (0 for none).",
-            OutputDir => "Where the .wz is written. Warzone reads ~/.local/share/warzone2100/maps.",
+            OutputDir => "Where the .wz is written: Warzone's own maps folder by default, if found.",
             SavePng => "Also write a PNG preview next to the map.",
             ActionSave => "Generate and write the map (also: s).",
             ActionRandomize => "Reroll terrain, water, oil and scav settings (also: R). Keeps size/players/tileset.",

@@ -4,12 +4,29 @@ A random map generator for [Warzone 2100](https://wz2100.net), with a terminal U
 [ratatui](https://ratatui.rs). Change a setting and the preview redraws immediately. Press
 `s` and you get a `.wz` map that the game picks up as a skirmish map.
 
+![zonegen2100's terminal UI: settings on the left, a map preview and report on the right](docs/screenshot.svg)
+
+## Download
+
+Linux and Windows builds are on the [Releases page](https://github.com/adam-drewery/zonegen2100/releases).
+Unpack the archive and run `zonegen2100` (`zonegen2100.exe` on Windows) in a terminal. On
+Windows, Windows Terminal works best. The Linux build is a static binary, so it runs on any
+x86-64 distribution.
+
+To build it yourself, install [Rust](https://rustup.rs) and run:
+
 ```
 cargo run --release
 ```
 
-Maps are written to `~/.local/share/warzone2100/maps/` by default and named
-`<players>c-<name>.wz`. You can change the folder under **Output** in the UI.
+Maps are named `<players>c-<name>.wz` and written to Warzone's own maps folder when the
+generator can find it:
+
+- Linux: `~/.local/share/warzone2100/maps/`
+- Windows: `%APPDATA%\Warzone 2100 Project\Warzone 2100 <version>\maps\` (the newest version)
+
+Otherwise they go to the current folder. You can change the folder under **Output** in the
+UI.
 
 ## What you can control
 
@@ -68,7 +85,8 @@ bridges turned off are meant to be played with hover units.
 `r` new seed · `R` surprise me · `s` save · `Tab` preview mode (terrain / height / passability) ·
 `o` show/hide objects · `?` help · `q` quit
 
-Settings are remembered between runs in `~/.config/zonegen2100/last.json`.
+Settings are remembered between runs in `~/.config/zonegen2100/last.json`
+(`%APPDATA%\zonegen2100\last.json` on Windows).
 
 ## Command line
 
@@ -78,7 +96,25 @@ zonegen2100 -g -p canyonlands -s 42 --png    # a preset, a fixed seed, plus a PN
 zonegen2100 -g -n 10 -o ./maps               # ten maps (seed, seed+1, ...)
 zonegen2100 -c settings.json --dump-config   # print the settings as JSON
 zonegen2100 --preset list
+zonegen2100 -c docs/screenshot.json --screenshot ui.svg   # a picture of the UI
 ```
+
+## Builds and releases
+
+GitHub Actions builds and tests every push on Linux and Windows. On `master` it also redraws
+`docs/screenshot.svg` from the real UI (using the settings in `docs/screenshot.json`) and
+commits it when it has changed, so the picture above stays current.
+
+To publish a release, push a version tag:
+
+```
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The Release workflow then builds `zonegen2100-v0.2.0-x86_64-unknown-linux-musl.tar.gz` and
+`zonegen2100-v0.2.0-x86_64-pc-windows-msvc.zip` and attaches them to a new release with
+generated notes.
 
 ## Map format
 

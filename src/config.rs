@@ -284,6 +284,27 @@ pub fn default_output_dir() -> String {
             return format!("{wz}/maps");
         }
     }
+    // Windows keeps one folder per game version:
+    // %APPDATA%\Warzone 2100 Project\Warzone 2100 4.x. Use the newest.
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let project = std::path::Path::new(&appdata).join("Warzone 2100 Project");
+        let version = |name: &str| -> Option<Vec<u32>> {
+            name.strip_prefix("Warzone 2100 ")?.split('.').map(|p| p.parse().ok()).collect()
+        };
+        let newest = std::fs::read_dir(&project)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                version(&name).map(|v| (v, e.path()))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0));
+        if let Some((_, dir)) = newest {
+            return dir.join("maps").display().to_string();
+        }
+    }
     ".".into()
 }
 

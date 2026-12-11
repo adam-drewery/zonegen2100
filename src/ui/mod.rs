@@ -2,6 +2,7 @@
 
 mod draw;
 mod options;
+mod svg;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -31,6 +32,8 @@ pub struct App {
     pub shown_id: u64,
     pub status: String,
     pub status_is_error: bool,
+    /// Leave out the generation time (it changes every run), for screenshots.
+    pub hide_timing: bool,
     confirm_overwrite: Option<PathBuf>,
     tx: Sender<(u64, Config)>,
     rx: Receiver<(u64, Generated)>,
@@ -74,6 +77,7 @@ impl App {
             shown_id: 0,
             status: "Welcome! ↑↓ pick an option, ←→ change it, s saves the map, ? for help.".into(),
             status_is_error: false,
+            hide_timing: false,
             confirm_overwrite: None,
             tx: req_tx,
             rx: res_rx,
@@ -274,6 +278,26 @@ fn now_nanos() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// Draw the UI as it first appears, `w`×`h` cells, and save it as an SVG.
+pub fn screenshot(cfg: Config, path: &std::path::Path, w: u16, h: u16) -> Result<(), String> {
+    let mut app = App::new(cfg);
+    app.hide_timing = true;
+    let start = std::time::Instant::now();
+    while app.generating() || app.current.is_none() {
+        if start.elapsed() > Duration::from_secs(60) {
+            return Err("map generation timed out".into());
+        }
+        app.poll_results();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).map_err(|e| e.to_string())?;
+    t.draw(|f| draw::draw(f, &app)).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, svg::render(t.backend().buffer())).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn run(cfg: Config) -> Result<(), String> {
