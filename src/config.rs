@@ -110,6 +110,13 @@ cycle_enum!(ScavPlacement {
     GuardOil => "Guarding oil fields",
 });
 
+cycle_enum!(StartCity {
+    Nobody => "Nobody",
+    Favoured => "Favoured player",
+    SomePlayers => "Some players",
+    Everybody => "Everybody",
+});
+
 cycle_enum!(AsymStyle {
     InPlace => "Favoured start in place",
     KingOfTheHill => "King of the hill (centre)",
@@ -176,6 +183,14 @@ pub struct Config {
     pub ruins: u8,
     pub snow: u8,
 
+    // Cities
+    pub cities: u8,
+    pub city_size: u8,
+    pub city_density: u8,
+    pub city_ruin: u8,
+    pub start_city: StartCity,
+    pub city_roads: bool,
+
     // Asymmetry
     pub asymmetric: bool,
     pub asym_style: AsymStyle,
@@ -238,6 +253,12 @@ impl Default for Config {
             boulders: 3,
             ruins: 2,
             snow: 5,
+            cities: 0,
+            city_size: 5,
+            city_density: 6,
+            city_ruin: 3,
+            start_city: StartCity::Nobody,
+            city_roads: true,
             asymmetric: false,
             asym_style: AsymStyle::InPlace,
             favoured: 0,
@@ -312,10 +333,16 @@ impl Config {
             &mut self.fav_oil_bonus,
             &mut self.fav_fortress,
             &mut self.scav_pressure,
+            &mut self.city_size,
+            &mut self.city_density,
+            &mut self.city_ruin,
         ] {
             *v = (*v).min(10);
         }
         self.rivers = self.rivers.min(6);
+        self.cities = self.cities.min(12);
+        self.city_size = self.city_size.max(1);
+        self.city_density = self.city_density.max(1);
         self.trucks = self.trucks.clamp(1, 15);
         self.base_oil = self.base_oil.min(12);
         self.expansion_oil = self.expansion_oil.min(10);
@@ -331,6 +358,9 @@ impl Config {
     /// "Surprise me": reroll terrain, water, resources and scavengers but
     /// keep the map size, player count, tileset, name and output folder.
     pub fn randomize(&mut self, rng: &mut Rng) {
+        fn s2(rng: &mut Rng, lo: u8, hi: u8) -> u8 {
+            lo + rng.below(usize::from(hi - lo) + 1) as u8
+        }
         let mut s = |lo: u8, hi: u8| lo + rng.below(usize::from(hi - lo) + 1) as u8;
         self.relief = s(1, 10);
         self.hills = s(0, 10);
@@ -369,6 +399,11 @@ impl Config {
         self.scav_size = ScavSize::random(rng);
         self.scav_placement = ScavPlacement::random(rng);
         self.roads = rng.chance(0.3);
+        self.cities = if rng.chance(0.5) { 0 } else { s2(rng, 1, 6) };
+        self.city_size = s2(rng, 2, 8);
+        self.city_density = s2(rng, 3, 9);
+        self.city_ruin = s2(rng, 0, 8);
+        self.city_roads = rng.chance(0.8);
         self.seed = rng.next_u64() % 1_000_000_000;
     }
 }

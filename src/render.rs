@@ -81,7 +81,7 @@ pub fn tile_rgb(g: &Generated, x: usize, y: usize, mode: ViewMode) -> (u8, u8, u
         ViewMode::Passability => match b {
             Biome::Water => (30, 70, 170),
             Biome::Cliff | Biome::HighCliff => (200, 50, 40),
-            Biome::Pad => (120, 120, 140),
+            Biome::Pad | Biome::Road | Biome::City => (120, 120, 140),
             _ => (70, 150, 70),
         },
     }
@@ -98,6 +98,7 @@ pub fn marker_rgb(kind: MarkerKind, player: Option<usize>) -> (u8, u8, u8) {
         MarkerKind::Tree => (25, 90, 25),
         MarkerKind::Boulder => (90, 85, 80),
         MarkerKind::Ruin => (110, 90, 70),
+        MarkerKind::Building => (235, 230, 215),
         MarkerKind::Drum => (230, 120, 20),
     }
 }

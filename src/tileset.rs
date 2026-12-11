@@ -39,6 +39,10 @@ pub enum Biome {
     Peak,
     Patch,
     Pad,
+    /// Road surface; the actual tile depends on the neighbouring road cells.
+    Road,
+    /// Paved city ground between buildings.
+    City,
 }
 
 #[derive(Debug)]
@@ -57,7 +61,55 @@ pub struct Palette {
     pub boulders: &'static [&'static str],
     /// (feature name, width, breadth)
     pub ruins: &'static [(&'static str, u32, u32)],
+    pub roads: RoadKit,
+    pub city: &'static [u16],
+    pub city_buildings: CityBuildings,
 }
+
+type Feats = &'static [(&'static str, u32, u32)];
+
+/// The road pieces of a tileset, as drawn at rotation 0. A quarter turn
+/// (rotation 1) turns a tile clockwise.
+#[derive(Debug)]
+pub struct RoadKit {
+    /// Straight, running left-right.
+    pub straight: &'static [u16],
+    /// Dead end: the road comes in from the left and stops.
+    pub end: &'static [u16],
+    /// T-junction: left-right with a branch going down; closed at the top.
+    pub tee: u16,
+    /// Bend joining the right and the bottom, if the tileset has one.
+    /// Without one, bends are drawn as a T with a short spur.
+    pub bend: Option<u16>,
+    /// Crossroads, if the tileset has one. Without one, city streets are
+    /// staggered so they meet in T-junctions.
+    pub cross: Option<u16>,
+}
+
+impl RoadKit {
+    #[cfg(test)]
+    pub fn all(&self) -> impl Iterator<Item = u16> + '_ {
+        self.straight.iter().chain(self.end).copied().chain([self.tee]).chain(self.bend).chain(self.cross)
+    }
+}
+
+/// City building features by size, intact and ruined.
+#[derive(Debug)]
+pub struct CityBuildings {
+    pub big: Feats,
+    pub medium: Feats,
+    pub small: Feats,
+    pub ruin_big: Feats,
+    pub ruin_medium: Feats,
+    pub ruin_small: Feats,
+}
+
+const RUIN_BIG: Feats = &[("WreckedBuilding16", 3, 3)];
+const RUIN_MEDIUM: Feats = &[("WreckedBuilding9", 2, 2), ("WreckedBuilding17", 2, 2), ("BarbTechRuin", 2, 1)];
+const RUIN_SMALL: Feats = &[
+    ("Ruin1", 1, 1), ("Ruin3", 1, 1), ("Ruin4", 1, 1), ("Ruin5", 1, 1), ("Ruin6", 1, 1), ("Ruin7", 1, 1),
+    ("Ruin8", 1, 1), ("Ruin9", 1, 1), ("Ruin10", 1, 1), ("Wreck0", 1, 1), ("Wreck1", 1, 1), ("Wreck2", 1, 1),
+];
 
 impl Palette {
     pub fn tiles(&self, b: Biome) -> &[u16] {
@@ -72,6 +124,8 @@ impl Palette {
             Biome::Peak => self.peak,
             Biome::Patch => self.patch,
             Biome::Pad => self.pad,
+            Biome::Road => self.roads.straight,
+            Biome::City => self.city,
         }
     }
 }
@@ -100,6 +154,23 @@ const ARIZONA: Palette = Palette {
         ("WaterTower", 1, 1), ("OilTower", 1, 1), ("Pylon", 1, 1),
         ("WreckedBuilding17", 2, 2), ("OldFactory", 2, 2),
     ],
+    roads: RoadKit { straight: &[59, 59, 59, 37], end: &[47], tee: 57, bend: None, cross: None },
+    city: &[22, 77],
+    city_buildings: CityBuildings {
+        big: &[("building1", 3, 3), ("building3", 3, 3), ("building8", 3, 3)],
+        medium: &[
+            ("OldFactory", 2, 2), ("WaterBuilding", 2, 2), ("building10", 2, 1), ("building12", 2, 1),
+            ("BarbWarehouse1", 2, 1), ("BarbWarehouse2", 2, 1),
+        ],
+        small: &[
+            ("LogCabin1", 1, 1), ("LogCabin2", 1, 1), ("BarbHUT", 1, 1), ("WaterTower", 1, 1),
+            ("OilTower", 1, 1), ("Pylon", 1, 1), ("Chevy", 1, 1), ("WreckedSuzukiJeep", 1, 1),
+            ("BarbWarehouse3", 1, 1),
+        ],
+        ruin_big: RUIN_BIG,
+        ruin_medium: RUIN_MEDIUM,
+        ruin_small: RUIN_SMALL,
+    },
 };
 
 const URBAN: Palette = Palette {
@@ -124,6 +195,27 @@ const URBAN: Palette = Palette {
         ("Chevy", 1, 1), ("BlueCar", 1, 1), ("Pickup", 1, 1), ("WreckedTankerV", 1, 2),
         ("Crane", 1, 1), ("Pylon", 1, 1), ("WaterTower", 1, 1), ("bigcooltowr", 2, 2),
     ],
+    // 40 is a lane with a kerb on one side only; at a crossroads it reads
+    // as a stop line on one approach.
+    roads: RoadKit { straight: &[42], end: &[41, 43, 44, 45], tee: 40, bend: Some(49), cross: Some(40) },
+    city: &[51, 74],
+    city_buildings: CityBuildings {
+        big: &[
+            ("building1", 3, 3), ("building2", 3, 3), ("building3", 3, 3), ("building7", 3, 3),
+            ("building8", 3, 3), ("building11", 3, 3),
+        ],
+        medium: &[
+            ("WaterBuilding", 2, 2), ("WaterBuilding2", 2, 2), ("WaterBuilding3", 2, 2),
+            ("building10", 2, 1), ("building12", 2, 1), ("bigcooltowr", 2, 2), ("BarbWarehouse1", 2, 1),
+        ],
+        small: &[
+            ("Crane", 1, 1), ("WaterTower", 1, 1), ("Pylon", 1, 1), ("BlueCar", 1, 1), ("Chevy", 1, 1),
+            ("Pickup", 1, 1), ("miruin2", 1, 1), ("BarbWarehouse3", 1, 1),
+        ],
+        ruin_big: RUIN_BIG,
+        ruin_medium: RUIN_MEDIUM,
+        ruin_small: RUIN_SMALL,
+    },
 };
 
 const ROCKIES: Palette = Palette {
@@ -145,6 +237,22 @@ const ROCKIES: Palette = Palette {
         ("Wreck0", 1, 1), ("Wreck1", 1, 1), ("Wreck2", 1, 1), ("Pylon", 1, 1),
         ("WreckedVertCampVan", 1, 1), ("WreckedSuzukiJeep", 1, 1), ("Pickup", 1, 1),
     ],
+    roads: RoadKit { straight: &[59, 59, 59, 37], end: &[60], tee: 13, bend: None, cross: None },
+    city: &[22],
+    city_buildings: CityBuildings {
+        big: &[("building7", 3, 3), ("building11", 3, 3)],
+        medium: &[
+            ("building10", 2, 1), ("building12", 2, 1), ("BarbWarehouse1", 2, 1), ("BarbWarehouse2", 2, 1),
+            ("WaterBuilding", 2, 2),
+        ],
+        small: &[
+            ("LogCabin1", 1, 1), ("LogCabin2", 1, 1), ("LogCabin3", 1, 1), ("LogCabin4", 1, 1),
+            ("LogCabin5", 1, 1), ("BarbHUT", 1, 1), ("WaterTower", 1, 1), ("Pylon", 1, 1), ("Pickup", 1, 1),
+        ],
+        ruin_big: RUIN_BIG,
+        ruin_medium: RUIN_MEDIUM,
+        ruin_small: RUIN_SMALL,
+    },
 };
 
 pub fn palette(t: Tileset) -> &'static Palette {
@@ -192,6 +300,9 @@ pub fn preview_color(t: Tileset, b: Biome) -> (u8, u8, u8) {
         (Tileset::Rockies, Biome::Peak) => (235, 240, 245),
         (Tileset::Rockies, Biome::Patch) => (190, 205, 200),
         (Tileset::Rockies, Biome::Pad) => (150, 150, 145),
+        (_, Biome::Road) => (55, 55, 60),
+        (Tileset::Urban, Biome::City) => (160, 155, 140),
+        (_, Biome::City) => (175, 170, 160),
     }
 }
 
@@ -208,7 +319,14 @@ mod tests {
             for &c in p.cliff.iter().chain(p.high_cliff) {
                 assert_eq!(types[c as usize], 8, "{t:?} cliff tile {c}");
             }
-            for b in [Biome::Beach, Biome::Low, Biome::Mid, Biome::High, Biome::Peak, Biome::Patch, Biome::Pad] {
+            for id in p.roads.all() {
+                let ty = types[id as usize];
+                assert!(ty != 7 && ty != 8, "{t:?} road tile {id} has type {ty}");
+            }
+            for b in [
+                Biome::Beach, Biome::Low, Biome::Mid, Biome::High, Biome::Peak, Biome::Patch, Biome::Pad,
+                Biome::Road, Biome::City,
+            ] {
                 for &id in p.tiles(b) {
                     let ty = types[id as usize];
                     assert!(ty != 7 && ty != 8, "{t:?} {b:?} tile {id} has type {ty}");

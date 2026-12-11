@@ -33,6 +33,8 @@ pub struct World {
     pub occ: Vec<u8>,
     pub pad: Vec<bool>,
     pub road: Vec<bool>,
+    /// Inside a city (streets, plazas and building lots).
+    pub city: Vec<bool>,
     pub biome: Vec<Biome>,
     pub texture: Vec<u16>,
 }
@@ -50,6 +52,7 @@ impl World {
             occ: vec![0; n],
             pad: vec![false; n],
             road: vec![false; n],
+            city: vec![false; n],
             biome: vec![Biome::Low; n],
             texture: vec![0; n],
         }

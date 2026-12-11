@@ -303,10 +303,23 @@ fn draw_stats(f: &mut Frame, app: &App, area: Rect) {
         ]),
         Line::from(oil_spans),
         Line::from(vec![
-            k("Scavengers "), v(format!("{} camps / {} buildings", s.scav_outposts, s.scav_structures)),
+            k("Scavengers "),
+            v(if s.harass_camps > 0 {
+                format!(
+                    "{} camps + {} harassing / {} buildings",
+                    s.scav_outposts - s.harass_camps,
+                    s.harass_camps,
+                    s.scav_structures
+                )
+            } else {
+                format!("{} camps / {} buildings", s.scav_outposts, s.scav_structures)
+            }),
             k("   Derricks "), v(s.derricks.to_string()),
             k("   Trucks "), v(s.trucks.to_string()),
             k("   Features "), v(s.features.to_string()),
+        ]),
+        Line::from(vec![
+            k("Cities "), v(if s.cities == 0 { "none".into() } else { format!("{} with {} buildings", s.cities, s.city_buildings) }),
         ]),
         Line::from(vec![
             k("Water "), v(format!("{:.0}%", s.water_pct)),
@@ -315,7 +328,7 @@ fn draw_stats(f: &mut Frame, app: &App, area: Rect) {
             k("   Check "), valid,
         ]),
     ];
-    for n in s.notes.iter().chain(s.issues.iter()).take(inner.height.saturating_sub(4) as usize) {
+    for n in s.notes.iter().chain(s.issues.iter()).take(inner.height.saturating_sub(5) as usize) {
         lines.push(Line::from(Span::styled(format!("• {n}"), Style::new().fg(Color::Rgb(230, 200, 100)))));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);

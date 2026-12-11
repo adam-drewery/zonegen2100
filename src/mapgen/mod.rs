@@ -1,5 +1,6 @@
 //! The map generation pipeline.
 
+pub mod city;
 pub mod layout;
 pub mod objects;
 pub mod scatter;
@@ -36,6 +37,7 @@ pub enum MarkerKind {
     Boulder,
     Ruin,
     Drum,
+    Building,
 }
 
 #[derive(Debug, Clone)]
@@ -56,7 +58,11 @@ pub struct Stats {
     pub total_oil: usize,
     pub derricks: usize,
     pub scav_outposts: usize,
+    /// Of those, camps added by "scavs harass others".
+    pub harass_camps: usize,
     pub scav_structures: usize,
+    pub cities: usize,
+    pub city_buildings: usize,
     pub features: usize,
     pub trucks: usize,
     pub water_pct: f32,
@@ -132,9 +138,12 @@ pub fn generate(cfg: &Config) -> Generated {
         oil_by_player,
         base_oil_by_player,
         total_oil: objs.oils.len(),
-        derricks: objs.oils.iter().filter(|o| o.derrick.is_some()).count(),
+        derricks: objs.oils.iter().filter(|o| o.derrick.is_some_and(|p| p >= 0)).count(),
         scav_outposts: objs.scav_outposts.len(),
+        harass_camps: objs.harass_camps,
         scav_structures: objs.structs.iter().filter(|s| s.player < 0).count(),
+        cities: terr.cities.len(),
+        city_buildings: objs.city_buildings,
         features: map.features.len(),
         trucks: objs.trucks.len(),
         water_pct: world.water.iter().filter(|w| **w).count() as f32 / cells * 100.0,
@@ -239,6 +248,7 @@ fn markers(terr: &terrain::TerrainOut, objs: &Objects) -> Vec<Marker> {
             FeatKind::Tree => MarkerKind::Tree,
             FeatKind::Boulder => MarkerKind::Boulder,
             FeatKind::Ruin | FeatKind::ScavProp => MarkerKind::Ruin,
+            FeatKind::Building => MarkerKind::Building,
             FeatKind::Drum => MarkerKind::Drum,
         };
         let (x, y) = c(f.x, f.y, f.fw, f.fh);
@@ -257,8 +267,12 @@ fn markers(terr: &terrain::TerrainOut, objs: &Objects) -> Vec<Marker> {
         m.push(Marker { x: t.x as f32 + 0.5, y: t.y as f32 + 0.5, kind: MarkerKind::Truck, player: Some(t.player as usize) });
     }
     for o in &objs.oils {
-        let kind = if o.derrick.is_some() { MarkerKind::Derrick } else { MarkerKind::Oil };
-        m.push(Marker { x: o.x as f32 + 0.5, y: o.y as f32 + 0.5, kind, player: o.derrick.map(|p| p as usize) });
+        let (kind, player) = match o.derrick {
+            Some(p) if p >= 0 => (MarkerKind::Derrick, Some(p as usize)),
+            Some(_) => (MarkerKind::ScavStructure, None),
+            None => (MarkerKind::Oil, None),
+        };
+        m.push(Marker { x: o.x as f32 + 0.5, y: o.y as f32 + 0.5, kind, player });
     }
     for (i, s) in terr.starts.iter().enumerate() {
         m.push(Marker { x: s.x, y: s.y, kind: MarkerKind::Start, player: Some(i) });

@@ -24,6 +24,33 @@ pub fn scatter<P: Clone>(
     target: usize,
     merge: f32,
     allow_centre: bool,
+    sample: impl FnMut(&mut Rng) -> Option<(V2, P)>,
+    accept: impl FnMut(&[V2], &P) -> bool,
+) -> usize {
+    scatter_impl(sym, rng, target, merge, allow_centre, true, sample, accept)
+}
+
+/// Like [`scatter`], but never places more than `target`: when the
+/// symmetry can't make the exact number, it places fewer.
+pub fn scatter_upto<P: Clone>(
+    sym: &Symmetry,
+    rng: &mut Rng,
+    target: usize,
+    merge: f32,
+    sample: impl FnMut(&mut Rng) -> Option<(V2, P)>,
+    accept: impl FnMut(&[V2], &P) -> bool,
+) -> usize {
+    scatter_impl(sym, rng, target, merge, true, false, sample, accept)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scatter_impl<P: Clone>(
+    sym: &Symmetry,
+    rng: &mut Rng,
+    target: usize,
+    merge: f32,
+    allow_centre: bool,
+    overshoot: bool,
     mut sample: impl FnMut(&mut Rng) -> Option<(V2, P)>,
     mut accept: impl FnMut(&[V2], &P) -> bool,
 ) -> usize {
@@ -51,9 +78,14 @@ pub fn scatter<P: Clone>(
         }
         let mut orbits: Vec<(V2, Vec<V2>)> =
             cands.iter().map(|c| (*c, sym.orbit(*c, merge))).collect();
+        // Too few left for a full set of copies: the centre is a set of one.
+        if !overshoot && !centre_used && orbits.iter().all(|o| o.1.len() > remaining) {
+            orbits.push((v2(0.0, 0.0), vec![v2(0.0, 0.0)]));
+        }
         orbits.sort_by_key(|o| std::cmp::Reverse(o.1.len()));
         let chosen = match orbits.iter().find(|o| o.1.len() <= remaining) {
             Some(o) => o.clone(),
+            None if !overshoot => continue,
             None => {
                 let o = orbits.last().cloned().expect("at least one candidate");
                 if !rng.chance(remaining as f32 / o.1.len() as f32) {

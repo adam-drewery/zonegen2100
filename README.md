@@ -18,11 +18,38 @@ Maps are written to `~/.local/share/warzone2100/maps/` by default and named
 | Map         | name, author, seed, width/height (32-250), 2-10 players, tileset (Arizona / Urban / Rockies), layout/symmetry, base spread |
 | Terrain     | presets, relief, hills, hill size, roughness, mountain ranges, plateaus/mesas (with ramps), canyons, terraces, peak/snow cover |
 | Water       | landmass (continent, island continent, inland sea, player islands, archipelago), sea level, lakes, rivers, river crossings, land bridges, beaches vs cliffs |
-| Bases       | size, buildings (none / basic / advanced), raised bases with 1-3 ramps, paved pads, roads, trucks |
+| Cities      | number of towns, size, building density, how ruined; start some/all/just the favoured player in a city; roads linking cities |
+| Bases       | size, buildings (none / basic / advanced), raised bases with 1-3 ramps, paved pads, roads between bases, trucks |
 | Oil         | base oil (grouped together in each base), expansion oil, contested centre oil, scattered oil, oil drums |
-| Scavengers  | number of camps, size, placement (anywhere, centre, between players, edges, guarding oil), oil per camp |
+| Scavengers  | number of camps, size, placement (anywhere, centre, between players, edges, guarding oil), oil per camp. Each camp starts with a factory, a power generator and scavenger-owned derricks on its oil (at least one), as on the game's own maps, so scavengers (including Ultimate Scavengers) have an income from the start |
 | Decoration  | trees, boulders/wrecks, ruins/buildings |
 | Asymmetry   | favoured player (or random); in place or king-of-the-hill in the centre; bonus oil, a fortress (square cliff-walled plateau with a single ramp), bonus trucks; others lose oil and get scavenger camps next door |
+
+### Rivers
+
+Each river runs from a map edge, or out of a lake, to somewhere: another edge, a lake or
+the sea, or a new lake that it ends in. Rivers follow valleys and meander. They get
+narrower and wider along their length and broaden towards the mouth. Fords are as wide as
+the river where they cross it.
+
+### Cities
+
+A city is built from a few overlapping rectangles, so its outline is angular and stepped, with
+a street running all the way round it and a grid of streets inside. Block sizes vary a
+little. Roads use the tileset's own road pieces: straights, dead ends, T-junctions, and
+bends and crossroads where the tileset has them. Arizona and Rockies have no bend or
+crossroads tiles. There, city streets are staggered like brickwork so they meet in
+T-junctions, and each bend is drawn as a T with a short spur. Tall buildings cluster
+downtown. Smaller buildings, huts and gaps take over towards the edge, and the "ruined"
+setting swaps standing buildings for wrecks and rubble.
+
+Free-standing cities are mirrored like everything else: each copy is the same layout turned
+or flipped to match. Cities are placed before lakes and rivers, which keep out of their way.
+A start city wraps a player's base in streets, leaving the base as an open square with a
+street round it. Every start city has the same layout. When the favoured player also has a
+fortress, their city is built on the fortress top. Roads join the cities (and, with Roads
+on, the bases) in a network that prefers straight runs and reuses streets. The generator
+makes sure every city can be reached over land.
 
 ### Fairness
 

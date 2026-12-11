@@ -4,11 +4,11 @@ use std::f32::consts::TAU;
 
 use crate::config::{BaseLevel, Config, ScavPlacement, ScavSize};
 use crate::mapgen::layout::Starts;
-use crate::mapgen::scatter::scatter;
+use crate::mapgen::scatter::{scatter, scatter_upto};
 use crate::mapgen::terrain::TerrainOut;
 use crate::mapgen::world::{CLIFF, OCC_CLEAR, OCC_NO_DECOR, OCC_OBJ, World};
 use crate::geom::{Mat2, V2, v2};
-use crate::noise::{Perlin, smoothstep};
+use crate::noise::{Perlin, mix, smoothstep};
 use crate::rng::Rng;
 use crate::tileset::palette;
 
@@ -40,6 +40,7 @@ pub enum FeatKind {
     Ruin,
     Drum,
     ScavProp,
+    Building,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +68,10 @@ pub struct Objects {
     pub feats: Vec<Feat>,
     pub trucks: Vec<Truck>,
     pub scav_outposts: Vec<V2>,
+    /// Camps added next to the non-favoured players by asymmetry, on top
+    /// of the requested number.
+    pub harass_camps: usize,
+    pub city_buildings: usize,
     pub notes: Vec<String>,
 }
 
@@ -562,8 +567,10 @@ fn scav_ok(world: &World, ctx: &Ctx, t: V2, min_base: f32, others: &[V2]) -> boo
 }
 
 fn build_outpost(world: &mut World, ctx: &Ctx, objs: &mut Objects, rng: &mut Rng, c: V2, size: ScavSize) {
+    // Every camp gets a generator: without one (and a derrick) the
+    // scavengers have no power and can't build anything.
     let (factories, power, defenses, walls, props) = match size {
-        ScavSize::Small => (1, 0, 2, 1, 2),
+        ScavSize::Small => (1, 1, 2, 1, 2),
         ScavSize::Medium | ScavSize::Mixed => (1, 1, 4, 2, 3),
         ScavSize::Large => (2, 1, 7, 4, 4),
     };
@@ -572,11 +579,16 @@ fn build_outpost(world: &mut World, ctx: &Ctx, objs: &mut Objects, rng: &mut Rng
         Some(ctx.comp[world.idx(x, y)])
     };
     let near = spiral(4.5, v2(1.0, 0.0));
-    for _ in 0..ctx.cfg.scav_oil {
+    // The camp's oil already carries the scavengers' derricks, as on the
+    // game's own maps: that is their income. At least one, or they idle.
+    for _ in 0..ctx.cfg.scav_oil.max(1) {
         for _ in 0..30 {
             let t = c + V2::from_angle(rng.range(0.0, TAU)) * rng.range(1.0, 3.5);
             if let Some((x, y)) = oil_ok(world, ctx, t, comp) {
                 add_oil(world, objs, x, y, None);
+                if let Some(o) = objs.oils.last_mut() {
+                    o.derrick = Some(-1);
+                }
                 break;
             }
         }
@@ -805,12 +817,11 @@ pub fn place_objects(cfg: &Config, st: &Starts, terr: &mut TerrainOut) -> Object
     let starts_n: Vec<V2> = st.pos.clone();
     let mut orbit_seed = 0u64;
     let target = usize::from(cfg.scav_outposts);
-    let placed = scatter(
+    let placed = scatter_upto(
         sym,
         &mut rng,
         target,
         merge,
-        true,
         |r| {
             let p = match cfg.scav_placement {
                 ScavPlacement::Anywhere => v2(r.range(-0.9, 0.9), r.range(-0.9, 0.9)),
@@ -862,8 +873,12 @@ pub fn place_objects(cfg: &Config, st: &Starts, terr: &mut TerrainOut) -> Object
         },
     );
     if placed < target {
-        objs.notes.push(format!("Only {placed} of {target} scavenger outposts fit."));
+        objs.notes.push(format!(
+            "{placed} of {target} scavenger camps placed: the symmetry copies camps in matching sets, \
+             and there wasn't room or a fair way to fit more."
+        ));
     }
+    let regular_camps = objs.scav_outposts.len();
 
     // Asymmetric extras.
     if let Some(f) = st.favoured {
@@ -955,6 +970,11 @@ pub fn place_objects(cfg: &Config, st: &Starts, terr: &mut TerrainOut) -> Object
         }
     }
 
+    objs.harass_camps = objs.scav_outposts.len() - regular_camps;
+
+    // City buildings fill the blocks between the streets.
+    objs.city_buildings = place_city_buildings(world, &ctx, &mut objs, &terr.cities);
+
     // Oil drums.
     let mut rng = Rng::stream(cfg.seed, 26);
     scatter(
@@ -1007,6 +1027,91 @@ fn decor_ok(world: &World, x: usize, y: usize, fw: usize, fh: usize) -> bool {
         }
     }
     true
+}
+
+/// Fill each city's blocks: big buildings downtown, smaller ones and gaps
+/// further out, some of them ruined. Copies of a city draw the same random
+/// numbers cell by cell, so they come out alike.
+fn place_city_buildings(world: &mut World, ctx: &Ctx, objs: &mut Objects, cities: &[crate::mapgen::terrain::City]) -> usize {
+    let cfg = ctx.cfg;
+    let cb = &palette(cfg.tileset).city_buildings;
+    let density = f32::from(cfg.city_density) / 10.0;
+    let ruin = f32::from(cfg.city_ruin) / 10.0;
+    let mut count = 0;
+    for city in cities {
+        let mut rng = Rng::stream(city.seed, 77);
+        {
+            for (u, v) in city.canon_cells() {
+                let (roll, roll_ruin, roll_size, pick, spin) = (rng.f32(), rng.f32(), rng.f32(), rng.next_u64(), rng.below(4));
+                let (x, y) = city.to_map(u, v);
+                if !world.in_bounds(x, y) {
+                    continue;
+                }
+                let i = world.idx(x as usize, y as usize);
+                if !world.city[i] || world.road[i] || world.occ[i] & (OCC_OBJ | OCC_CLEAR) != 0 {
+                    continue;
+                }
+                let t = v2(x as f32 + 0.5, y as f32 + 0.5);
+                if city.in_plaza(t, 1.0) || ctx.min_base_clearance(t) < 1.5 {
+                    continue;
+                }
+                let zone = city.reach(t).min(1.0);
+                if roll >= density * mix(1.0, 0.45, zone) {
+                    continue;
+                }
+                let ruined = roll_ruin < ruin * mix(0.7, 1.3, zone);
+                // Downtown prefers the tall blocks, the edge of town small huts.
+                let sizes: &[u8] = if zone < 0.45 && roll_size < 0.6 {
+                    &[3, 2, 1]
+                } else if zone < 0.8 && roll_size < 0.55 {
+                    &[2, 1]
+                } else {
+                    &[1]
+                };
+                for &sz in sizes {
+                    let list = match (sz, ruined) {
+                        (3, false) => cb.big,
+                        (3, true) => cb.ruin_big,
+                        (2, false) => cb.medium,
+                        (2, true) => cb.ruin_medium,
+                        (_, false) => cb.small,
+                        (_, true) => cb.ruin_small,
+                    };
+                    if list.is_empty() {
+                        continue;
+                    }
+                    let (name, fw, fh) = list[(pick as usize) % list.len()];
+                    let (fw, fh) = (fw as usize, fh as usize);
+                    let fits = (0..fh).all(|ky| {
+                        (0..fw).all(|kx| {
+                            let (px, py) = (x + kx as i32, y + ky as i32);
+                            if px < EDGE || py < EDGE || px >= world.w as i32 - EDGE || py >= world.h as i32 - EDGE {
+                                return false;
+                            }
+                            let j = world.idx(px as usize, py as usize);
+                            let tj = v2(px as f32 + 0.5, py as f32 + 0.5);
+                            world.city[j]
+                                && !world.road[j]
+                                && world.passable(j)
+                                && world.occ[j] & (OCC_OBJ | OCC_CLEAR) == 0
+                                && world.slope(px as usize, py as usize) <= 60.0
+                                && ctx.min_base_clearance(tj) >= 1.5
+                                && !city.in_plaza(tj, 1.0)
+                        })
+                    });
+                    if fits {
+                        let (ux, uy) = (x as usize, y as usize);
+                        mark(world, ux, uy, fw, fh, OCC_OBJ, 0);
+                        let dir = if fw == fh { spin as u16 * 0x4000 } else { (spin as u16 % 2) * 0x8000 };
+                        objs.feats.push(Feat { name: name.into(), x: ux, y: uy, fw, fh, kind: FeatKind::Building, dir });
+                        count += 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    count
 }
 
 fn place_decor(world: &mut World, cfg: &Config, objs: &mut Objects) {

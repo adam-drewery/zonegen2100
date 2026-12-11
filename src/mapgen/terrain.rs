@@ -2,11 +2,13 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use crate::config::{Config, Landmass, Shores};
+use crate::config::{Config, Landmass, Shores, StartCity};
 use crate::mapgen::layout::{Starts, base_radius};
 use crate::mapgen::scatter::{attached_images, poly_images, scatter, sround};
-use crate::mapgen::world::{CLIFF, MAX_H, OCC_CLEAR, SEA, World};
+use crate::mapgen::world::{CLIFF, MAX_H, OCC_CLEAR, OCC_NO_DECOR, OCC_OBJ, SEA, World};
 use crate::geom::{Frame, Symmetry, SymKind, V2, v2};
+use crate::mapgen::city::{Plan, nearest_orient};
+use crate::tileset::palette;
 use crate::noise::{Perlin, mix, smoothstep};
 use crate::rng::Rng;
 
@@ -18,8 +20,11 @@ pub struct TerrainOut {
     pub hover_required: bool,
     pub connected: bool,
     pub ramps_carved: usize,
+    pub cities: Vec<City>,
     pub notes: Vec<String>,
 }
+
+pub use crate::mapgen::city::City;
 
 /// Noise sampled through the symmetry so the result is symmetric too.
 struct SymNoise<'a> {
@@ -47,6 +52,8 @@ impl SymNoise<'_> {
 struct PolyField {
     d: Vec<f32>,
     t: Vec<f32>,
+    /// Index of the nearest polyline.
+    id: Vec<usize>,
 }
 
 /// Distance from every vertex to the nearest polyline, and how far along
@@ -54,7 +61,8 @@ struct PolyField {
 fn poly_field(w: usize, h: usize, polys: &[Vec<V2>], reach: f32) -> PolyField {
     let mut d = vec![f32::INFINITY; w * h];
     let mut t = vec![0.0; w * h];
-    for poly in polys {
+    let mut id = vec![0; w * h];
+    for (pi, poly) in polys.iter().enumerate() {
         if poly.len() < 2 {
             continue;
         }
@@ -82,12 +90,13 @@ fn poly_field(w: usize, h: usize, polys: &[Vec<V2>], reach: f32) -> PolyField {
                     if dd < d[i] {
                         d[i] = dd;
                         t[i] = (cum[k] + u * len2.sqrt()) / total;
+                        id[i] = pi;
                     }
                 }
             }
         }
     }
-    PolyField { d, t }
+    PolyField { d, t, id }
 }
 
 /// A raised disc with a flat top and steep (cliff) sides, except where a
@@ -491,11 +500,149 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
         };
     }
 
-    // Lakes.
+    // Cities: free-standing ones are copied over the symmetry like any other
+    // feature; start cities wrap around the chosen players' bases.
+    let mut cities: Vec<City> = Vec::new();
+    let mut city_rng = Rng::stream(seed, 60);
+    let start_set: Vec<usize> = match cfg.start_city {
+        StartCity::Nobody => Vec::new(),
+        StartCity::Everybody => (0..n).collect(),
+        StartCity::Favoured => {
+            if st.favoured.is_none() {
+                notes.push("Starting the favoured player in a city needs asymmetry turned on.".into());
+            }
+            st.favoured.into_iter().collect()
+        }
+        StartCity::SomePlayers => {
+            let mut v: Vec<usize> = (0..n).filter(|_| city_rng.chance(0.5)).collect();
+            if v.is_empty() {
+                v.push(city_rng.below(n));
+            }
+            if v.len() == n && n > 1 {
+                let k = city_rng.below(n);
+                v.remove(k);
+            }
+            v
+        }
+    };
+    // Streets meet in T-junctions where the tileset has no crossroads tile.
+    let stagger = palette(cfg.tileset).roads.cross.is_none();
+    // The quarter turn or mirror that carries one copy of a city onto another.
+    let orient_for = |from: V2, to: V2| -> [i32; 4] {
+        let (a, b) = (frame.to_norm(from), frame.to_norm(to));
+        sym.group
+            .iter()
+            .filter(|g| g.apply(a).dist(b) < 0.02)
+            .map(|g| nearest_orient(*g))
+            .next()
+            .unwrap_or([1, 0, 0, 1])
+    };
+    // Start cities share one seed so every player's town is laid out alike.
+    let start_seed = city_rng.next_u64();
+    let start_block = 5 + city_rng.below(3) as i32;
+    let mut cramped = false;
+    for &p in &start_set {
+        let s = starts[p];
+        let orient = start_set.first().map_or([1, 0, 0, 1], |&q| orient_for(starts[q], s));
+        if let Some(f) = fortress.filter(|f| f.player == p) {
+            // A walled city on the fortress top.
+            let plan = Plan {
+                radius: f.half,
+                plaza: (base_r[p] * 0.55).max(3.5),
+                block: start_block.min(6),
+                stagger,
+                square: Some(f.half),
+            };
+            cities.push(City::layout(s, Some(p), start_seed, &plan, orient));
+            continue;
+        }
+        let mut radius = base_r[p] + 6.0 + f32::from(cfg.city_size) * 1.5;
+        let mut fitted = None;
+        for _ in 0..8 {
+            let plan = Plan { radius, plaza: base_r[p], block: start_block, stagger, square: None };
+            let city = City::layout(s, Some(p), start_seed, &plan, orient);
+            let clear = (0..n).filter(|&k| k != p).all(|k| city.sdf(starts[k]) > base_r[k] + 3.0)
+                && cities.iter().all(|c| city.gap(c) > 4.0);
+            if clear {
+                fitted = Some(city);
+                break;
+            }
+            radius *= 0.85;
+        }
+        match fitted {
+            Some(city) => cities.push(city),
+            None => cramped = true,
+        }
+    }
+    if cramped {
+        notes.push("The bases are too close together for some start cities.".into());
+    }
+    if cfg.cities > 0 {
+        let rad0 = (5.0 + f32::from(cfg.city_size) * 1.5) * size_k.min(1.3);
+        let mut placed: Vec<City> = Vec::new();
+        let fort_keep = fortress.map(|f| (f.centre, f.half * 1.5 + f.ramp_len + 3.0));
+        let mut tries = 0;
+        scatter(
+            sym,
+            &mut city_rng,
+            usize::from(cfg.cities),
+            merge,
+            true,
+            |r| {
+                // Shrink the cities bit by bit if the full size won't fit.
+                tries += 1;
+                let shrink = (1.0 - tries as f32 * 0.006).max(0.4);
+                let rad = rad0 * shrink * r.range(0.8, 1.15);
+                // Look for a spot that is at least roughly clear of the bases
+                // before laying a city out there.
+                let q = (0..40)
+                    .map(|_| v2(r.range(-0.85, 0.85), r.range(-0.85, 0.85)))
+                    .find(|q| {
+                        let t = frame.to_tile(*q);
+                        starts.iter().zip(&base_r).all(|(s, br)| s.dist(t) > br + 5.0 + rad * 0.7)
+                    })?;
+                Some((q, (rad, r.next_u64(), 5 + r.below(3) as i32)))
+            },
+            |orbit, &(rad, cseed, block)| {
+                let pts: Vec<V2> = orbit.iter().map(|q| frame.to_tile(*q)).collect();
+                let plan = Plan { radius: rad, plaza: 0.0, block, stagger, square: None };
+                let copies: Vec<City> =
+                    pts.iter().map(|t| City::layout(*t, None, cseed, &plan, orient_for(pts[0], *t))).collect();
+                for (k, copy) in copies.iter().enumerate() {
+                    let (x0, y0, x1, y1) = copy.bounds();
+                    let inside = x0 >= 3.0 && y0 >= 3.0 && x1 <= w as f32 - 3.0 && y1 <= h as f32 - 3.0;
+                    let clear_bases = starts.iter().zip(&base_r).all(|(s, br)| copy.sdf(*s) > br + 5.0);
+                    let clear_cities = cities.iter().chain(&placed).chain(&copies[..k]).all(|c| copy.gap(c) > 5.0);
+                    let clear_fort = fort_keep.is_none_or(|(c, keep)| copy.sdf(c) > keep);
+                    if !(inside && clear_bases && clear_cities && clear_fort) {
+                        return false;
+                    }
+                    // Dry, so a city never dams a river or fills a lake.
+                    let (bx0, by0) = ((x0 - 2.0).max(0.0) as usize, (y0 - 2.0).max(0.0) as usize);
+                    for y in (by0..((y1 + 2.0) as usize).min(h)).step_by(2) {
+                        for x in (bx0..((x1 + 2.0) as usize).min(w)).step_by(2) {
+                            if copy.sdf(v2(x as f32, y as f32)) < 2.0 && land[y * w + x] < 0.3 {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                placed.extend(copies);
+                true
+            },
+        );
+        let neutral = placed.len();
+        cities.extend(placed);
+        if neutral == 0 {
+            notes.push("No room for any cities: try fewer or smaller ones, or less water.".into());
+        }
+    }
+
+    // Lakes, clear of the cities.
+    let mut lakes: Vec<(V2, f32)> = Vec::new();
     if cfg.lakes > 0 {
         let target = sround(f32::from(cfg.lakes) * 0.8 * af * pf, &mut rng).max(1);
         let rmax = 4.0 + f32::from(cfg.lakes) * 0.5;
-        let mut lakes: Vec<(V2, f32)> = Vec::new();
         scatter(
             sym,
             &mut rng,
@@ -507,6 +654,7 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
                 let pts: Vec<V2> = orbit.iter().map(|q| frame.to_tile(*q)).collect();
                 let ok = pts.iter().all(|t| {
                     starts.iter().zip(&base_r).all(|(s, br)| s.dist(*t) > br + rad + 4.0)
+                        && cities.iter().all(|c| c.sdf(*t) > rad * 1.5 + 3.0)
                 });
                 if ok {
                     lakes.extend(pts.into_iter().map(|p| (p, rad)));
@@ -527,55 +675,237 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
         }
     }
 
-    // Rivers, with fords so ground units can still cross.
+    // Rivers, with fords so ground units can still cross. Each river runs
+    // from a map edge (or out of a lake) to somewhere: another edge, a lake
+    // or the sea, or a new lake it ends in.
     if cfg.rivers > 0 {
         let orbits = sround(f32::from(cfg.rivers) * 2.0 / g, &mut rng).max(1);
         let rw = (1.2 + 0.4 * size_k).min(2.6);
-        let mut polys: Vec<Vec<V2>> = Vec::new();
-        for _ in 0..orbits {
-            for _ in 0..40 {
-                let (start, heading) = border_point(&mut rng, w as f32, h as f32);
-                let target = v2(w as f32 / 2.0, h as f32 / 2.0)
-                    + v2(rng.range(-0.3, 0.3) * w as f32, rng.range(-0.3, 0.3) * h as f32);
-                let len = 1.6 * w.max(h) as f32;
-                let ok = |p: V2| images_clear(&frame, sym, p, &starts, &base_r, rw + 4.0);
-                let path = walk(&mut rng, &frame, start, heading, len, 0.45, Some(target), &ok);
-                let imgs = poly_images(&frame, sym, &path);
-                if path.len() > 5 {
-                    polys.extend(imgs);
-                    break;
+        let clear = rw * 2.2 + 4.0;
+        let p_meander = Perlin::new(seed ^ 0x51DE);
+        let p_width = Perlin::new(seed ^ 0x71DE);
+        let blocked: Vec<bool> = (0..w * h)
+            .map(|i| {
+                let t = vpos(i);
+                !images_clear(&frame, sym, t, &starts, &base_r, clear)
+                    || fortress.is_some_and(|f| f.cheb(t) < f.half + 4.0)
+                    || sym.group.iter().any(|g| {
+                        let q = frame.transform(*g, t);
+                        cities.iter().any(|c| c.sdf(q) < rw * 1.6 + 1.5)
+                    })
+            })
+            .collect();
+        let wet = |i: usize, land: &[f32]| land[i] < -0.3;
+        let on_edge = |i: usize| {
+            let (x, y) = (i % w, i / w);
+            x == 0 || y == 0 || x == w - 1 || y == h - 1
+        };
+        let min_len = 0.35 * w.min(h) as f32;
+        let lake_r = |rng: &mut Rng| rng.range(3.0, 5.5) * size_k;
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum End {
+            Edge,
+            Water,
+        }
+        // (polyline, river id, how each end finishes)
+        let mut rivers: Vec<(Vec<V2>, usize, End, End)> = Vec::new();
+        let mut new_lakes: Vec<(V2, f32)> = Vec::new();
+        for rid in 0..orbits {
+            let mut made = false;
+            for _ in 0..30 {
+                // Source: a lake now and then, otherwise a map edge.
+                let (src, src_end, src_lake) = if !lakes.is_empty() && rng.chance(0.3) {
+                    let (c, r) = *rng.pick(&lakes);
+                    (c, End::Water, Some((c, r)))
+                } else {
+                    let (p, _) = border_point(&mut rng, w as f32, h as f32);
+                    (v2(p.x.round().clamp(0.0, (w - 1) as f32), p.y.round().clamp(0.0, (h - 1) as f32)), End::Edge, None)
+                };
+                // Copies of a lake on rotated layouts can sit partly off the map.
+                let src = v2(src.x.round().clamp(0.0, (w - 1) as f32), src.y.round().clamp(0.0, (h - 1) as f32));
+                let si = src.y as usize * w + src.x as usize;
+                if blocked[si] {
+                    continue;
+                }
+                let away = |i: usize| {
+                    let t = vpos(i);
+                    t.dist(src) >= min_len && src_lake.is_none_or(|(c, r)| t.dist(c) > r * 1.3 + 3.0)
+                };
+                let has_water = (0..w * h).any(|i| wet(i, &land) && away(i) && !blocked[i]);
+                let roll = rng.f32();
+                let mut target_lake = None;
+                let goal: Box<dyn Fn(usize) -> bool> = if has_water && roll < 0.5 {
+                    Box::new(|i| wet(i, &land) && away(i))
+                } else if roll < 0.75 {
+                    // End in a new lake somewhere inland.
+                    let lr = lake_r(&mut rng);
+                    let t = frame.to_tile(v2(rng.range(-0.6, 0.6), rng.range(-0.6, 0.6)));
+                    let near_city = sym.group.iter().any(|g| {
+                        let q = frame.transform(*g, t);
+                        cities.iter().any(|c| c.sdf(q) < lr + 4.0)
+                    });
+                    if near_city || t.dist(src) < min_len || !images_clear(&frame, sym, t, &starts, &base_r, lr + 6.0) {
+                        continue;
+                    }
+                    target_lake = Some((t, lr));
+                    Box::new(move |i| vpos(i).dist(t) < 2.0)
+                } else {
+                    let far = min_len.max(0.6 * w.max(h) as f32);
+                    Box::new(move |i| on_edge(i) && vpos(i).dist(src) >= far)
+                };
+                let cost = |i: usize| {
+                    if blocked[i] {
+                        return None;
+                    }
+                    let t = vpos(i);
+                    let m = p_meander.fbm(t.x / 9.0, t.y / 9.0, 2, 0.5) * 0.5 + 0.5;
+                    Some(1.0 + 1.8 * m + (world.height[i] - SEA).max(0.0) / 140.0)
+                };
+                let Some(path) = cheapest_path(w, h, si, cost, &*goal) else { continue };
+                let last = *path.last().unwrap_or(&si);
+                let dst_end = if on_edge(last) && target_lake.is_none() && !wet(last, &land) {
+                    End::Edge
+                } else {
+                    End::Water
+                };
+                if let Some(l) = target_lake {
+                    new_lakes.extend(sym.group.iter().map(|g| (frame.transform(*g, l.0), l.1)));
+                }
+                // Every other vertex, then smoothed into a gentle curve.
+                let mut pts: Vec<V2> = path.iter().step_by(2).map(|&i| vpos(i)).collect();
+                if pts.last().is_some_and(|p| *p != vpos(last)) {
+                    pts.push(vpos(last));
+                }
+                let poly = chaikin(&chaikin(&pts));
+                for img in poly_images(&frame, sym, &poly) {
+                    rivers.push((img, rid, src_end, dst_end));
+                }
+                made = true;
+                break;
+            }
+            if !made {
+                notes.push("A river couldn't find a way between the bases.".into());
+            }
+        }
+        for (c, r) in &new_lakes {
+            lakes.push((*c, *r));
+        }
+        // Mirrored copies don't always land exactly on an edge or in water:
+        // carry such an end on until it does, or finish it in a pond.
+        let mut ponds: Vec<(V2, f32)> = new_lakes.clone();
+        let wet_at = |p: V2, land: &[f32]| {
+            let (x, y) = (p.x.round() as i32, p.y.round() as i32);
+            x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && wet(y as usize * w + x as usize, land)
+        };
+        for (poly, _, a_end, b_end) in rivers.iter_mut() {
+            for (at_start, end) in [(true, *a_end), (false, *b_end)] {
+                if poly.len() < 2 {
+                    continue;
+                }
+                let (tip, prev) = if at_start { (poly[0], poly[1]) } else { (poly[poly.len() - 1], poly[poly.len() - 2]) };
+                let near_edge = tip.x < 2.5 || tip.y < 2.5 || tip.x > w as f32 - 3.5 || tip.y > h as f32 - 3.5;
+                let in_water = wet_at(tip, &land) || ponds.iter().any(|(c, r)| c.dist(tip) < *r);
+                let mut ext: Vec<V2> = Vec::new();
+                if end == End::Edge && near_edge {
+                    // Run off the map so the water meets the edge.
+                    let out = if tip.x < 2.5 { v2(-1.0, 0.0) } else if tip.x > w as f32 - 3.5 { v2(1.0, 0.0) }
+                        else if tip.y < 2.5 { v2(0.0, -1.0) } else { v2(0.0, 1.0) };
+                    ext.push(tip + out * 4.0);
+                } else if !(end == End::Water && in_water) {
+                    let dir = (tip - prev).normalized();
+                    let mut p = tip;
+                    let mut finished = false;
+                    for _ in 0..(w.max(h)) {
+                        p = p + dir;
+                        if p.x < 0.0 || p.y < 0.0 || p.x > (w - 1) as f32 || p.y > (h - 1) as f32 {
+                            ext.push(p + dir * 3.0);
+                            finished = true;
+                            break;
+                        }
+                        let i = p.y.round() as usize * w + p.x.round() as usize;
+                        if blocked[i] {
+                            break;
+                        }
+                        ext.push(p);
+                        if wet(i, &land) {
+                            finished = true;
+                            break;
+                        }
+                    }
+                    if !finished {
+                        let back = ext.len().min(3);
+                        ext.truncate(ext.len() - back);
+                        let c = ext.last().copied().unwrap_or(tip);
+                        ponds.push((c, (rw * 2.0 + 1.5) * 1.1));
+                    }
+                }
+                if at_start {
+                    for p in ext {
+                        poly.insert(0, p);
+                    }
+                } else {
+                    poly.extend(ext);
                 }
             }
         }
-        if polys.is_empty() {
-            notes.push("Couldn't route rivers around the bases.".into());
-        }
-        let f = poly_field(w, h, &polys, rw + 7.0);
+
+        // Carve: width wanders along each river and grows towards its end.
+        let polys: Vec<Vec<V2>> = rivers.iter().map(|r| r.0.clone()).collect();
+        let lens: Vec<f32> = polys.iter().map(|p| p.windows(2).map(|s| s[0].dist(s[1])).sum::<f32>()).collect();
+        let width_at = |pi: usize, t: f32| {
+            let rid = rivers[pi].1 as f32;
+            let arc = t * lens[pi];
+            let n = p_width.get(arc / 14.0 + rid * 31.7, rid * 7.3) * 0.5 + 0.5;
+            (rw * (0.55 + 0.9 * n) * mix(0.75, 1.4, t)).max(0.9)
+        };
+        let f = poly_field(w, h, &polys, rw * 2.4 + 7.0);
         for i in 0..w * h {
             if f.d[i].is_finite() {
-                land[i] -= 3.0 * (1.0 - smoothstep(rw, rw + 1.2, f.d[i]));
-                world.height[i] -= 30.0 * (1.0 - smoothstep(rw, rw + 6.0, f.d[i]));
+                let wd = width_at(f.id[i], f.t[i]);
+                land[i] -= 3.0 * (1.0 - smoothstep(wd, wd + 1.2, f.d[i]));
+                world.height[i] -= 30.0 * (1.0 - smoothstep(wd, wd + 6.0, f.d[i]));
+            }
+        }
+        for (c, r) in &ponds {
+            let reach = r * 1.5 + 2.0;
+            for vy in (c.y - reach).max(0.0) as usize..=((c.y + reach).max(0.0) as usize).min(h - 1) {
+                for vx in (c.x - reach).max(0.0) as usize..=((c.x + reach).max(0.0) as usize).min(w - 1) {
+                    let t = v2(vx as f32, vy as f32);
+                    let d = t.dist(*c) * (1.0 + 0.25 * wob(t));
+                    land[vy * w + vx] -= 3.0 * (1.0 - smoothstep(r * 0.7, r * 1.05, d));
+                }
             }
         }
         if cfg.river_crossings > 0 {
             let spacing = mix(70.0, 12.0, f32::from(cfg.river_crossings) / 10.0);
-            let mut fords = Vec::new();
-            for p in &polys {
+            let mut fords: Vec<(V2, f32)> = Vec::new();
+            for (pi, p) in polys.iter().enumerate() {
                 let mut acc = spacing * 0.5;
+                let mut run = 0.0;
                 for s in p.windows(2) {
-                    acc += s[0].dist(s[1]);
-                    if acc >= spacing {
-                        acc = 0.0;
-                        fords.push(s[1]);
+                    let seg = s[0].dist(s[1]);
+                    acc += seg;
+                    run += seg;
+                    let t = run / lens[pi].max(1.0);
+                    if acc >= spacing && t > 0.05 && t < 0.92 {
+                        let c = s[1];
+                        let inside = c.x > 3.0 && c.y > 3.0 && c.x < w as f32 - 4.0 && c.y < h as f32 - 4.0;
+                        if inside && !ponds.iter().chain(&lakes).any(|(lc, lr)| lc.dist(c) < lr + 2.0) {
+                            acc = 0.0;
+                            fords.push((c, width_at(pi, t)));
+                        }
                     }
                 }
             }
-            for c in fords {
-                for vy in (c.y - 4.0).max(0.0) as usize..=((c.y + 4.0) as usize).min(h - 1) {
-                    for vx in (c.x - 4.0).max(0.0) as usize..=((c.x + 4.0) as usize).min(w - 1) {
+            for (c, wd) in fords {
+                // Wide enough to span the river here, with dry banks either side.
+                let r = wd + 3.0;
+                for vy in (c.y - r - 3.0).max(0.0) as usize..=((c.y + r + 3.0) as usize).min(h - 1) {
+                    for vx in (c.x - r - 3.0).max(0.0) as usize..=((c.x + r + 3.0) as usize).min(w - 1) {
                         let d = v2(vx as f32, vy as f32).dist(c);
                         let i = vy * w + vx;
-                        land[i] = land[i].max(2.0 * (1.0 - smoothstep(1.6, 2.6, d)) - 1.0);
+                        land[i] = land[i].max(2.0 * (1.0 - smoothstep(r - 1.5, r, d)) - 1.0);
                     }
                 }
             }
@@ -615,6 +945,9 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
     // Bases always sit on land.
     for i in 0..w * h {
         let t = vpos(i);
+        for c in &cities {
+            land[i] = land[i].max(3.0 * (1.0 - smoothstep(0.0, 3.0, c.sdf(t))) - 1.0);
+        }
         for (k, (s, r)) in starts.iter().zip(&base_r).enumerate() {
             let d = match fortress {
                 Some(f) if f.player == k => f.cheb(t).min(if f.on_ramp(t) { 0.0 } else { f32::MAX }),
@@ -648,6 +981,36 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
             }
         }
     }
+    // Level the cities: a start city sits at its base's height, others at
+    // the average height of their ground.
+    for c in &cities {
+        if c.on_fortress {
+            continue;
+        }
+        let level = match c.start_of {
+            Some(p) => base_h[p],
+            None => {
+                let (mut sum, mut cnt) = (0.0f32, 0.0f32);
+                for i in 0..w * h {
+                    if c.sdf(vpos(i)) < 0.0 {
+                        sum += world.height[i];
+                        cnt += 1.0;
+                    }
+                }
+                (sum / cnt.max(1.0)).clamp(SEA + 45.0, 360.0)
+            }
+        };
+        for i in 0..w * h {
+            let t = vpos(i);
+            let d = c.sdf(t);
+            let d = if d > 0.0 { d * (1.0 + 0.4 * wob(t)) } else { d };
+            let k = 1.0 - smoothstep(0.5, 5.0, d);
+            if k > 0.0 {
+                world.height[i] = mix(world.height[i], level, k);
+            }
+        }
+    }
+    let city_start: Vec<bool> = (0..n).map(|p| cities.iter().any(|c| c.start_of == Some(p))).collect();
     let mut fortress_top = 0.0;
     for (i, s) in starts.iter().enumerate() {
         if let Some(f) = fortress.filter(|f| f.player == i) {
@@ -663,7 +1026,7 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
             fortress_top = blob.top;
             continue;
         }
-        let (raise, nramps) = if cfg.base_plateau.ramps() > 0 && min_gap >= 18.0 {
+        let (raise, nramps) = if cfg.base_plateau.ramps() > 0 && min_gap >= 18.0 && !city_start[i] {
             (75.0, cfg.base_plateau.ramps())
         } else {
             continue;
@@ -760,25 +1123,30 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
     let mut ramps_carved = 0;
     world.classify();
     if !hover_required {
-        let mut tries = vec![0usize; n];
-        for _ in 0..(3 * n + 6) {
+        // Every base, and every free-standing city, must be reachable.
+        let mut targets = start_cells.clone();
+        for c in cities.iter().filter(|c| c.start_of.is_none()) {
+            let (x, y) = world.cell_of(c.c);
+            targets.push(world.idx(x, y));
+        }
+        let nt = targets.len();
+        let mut tries = vec![0usize; nt];
+        for _ in 0..(3 * nt + 6) {
             let comp = world.components();
             // Measure from a non-favoured start so routes reach the fortress
             // through its ramp instead of starting inside it.
             let rf = (0..n).find(|&k| fortress.is_none_or(|f| f.player != k)).unwrap_or(0);
             let c0 = comp[start_cells[rf]];
-            let bad = (0..n).find(|&j| comp[start_cells[j]] != c0 || c0 == u32::MAX);
-            let Some(j) = bad else {
-                connected = true;
-                break;
-            };
-            let from = if j == rf { start_cells[(rf + 1) % n] } else { start_cells[rf] };
+            let bad = (0..nt).find(|&j| comp[targets[j]] != c0 || c0 == u32::MAX);
+            let Some(j) = bad else { break };
+            let from = if j == rf { targets[(rf + 1) % n] } else { targets[rf] };
             let wref = &world;
-            let route = world.route(from, start_cells[j], |c| {
+            let route = world.route(from, targets[j], |c| {
                 // Never cut a second way into the fortress: its cliffs are off limits.
                 if let Some(f) = fortress {
                     let t = v2((c % w) as f32 + 0.5, (c / w) as f32 + 0.5);
-                    if wref.cliff[c] && (f.cheb(t) < f.half + 2.5 || f.on_ramp(t)) {
+                    // Any cell touching a protected corner (see carve) is out of bounds.
+                    if wref.cliff[c] && (f.cheb(t) < f.half + 3.0 || f.on_ramp(t)) {
                         return None;
                     }
                 }
@@ -797,39 +1165,111 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
             ramps_carved += 1;
             world.classify();
         }
+        let comp = world.components();
+        let rf = (0..n).find(|&k| fortress.is_none_or(|f| f.player != k)).unwrap_or(0);
+        let c0 = comp[start_cells[rf]];
+        connected = c0 != u32::MAX && start_cells.iter().all(|&c| comp[c] == c0);
+        if targets[n..].iter().any(|&c| comp[c] != c0) {
+            notes.push("A city couldn't be connected to the bases by land.".into());
+        }
         if !connected {
             notes.push("Some bases could not be connected by land.".into());
         }
     }
 
-    // 11. Roads between neighbouring bases, and paved base pads.
-    if cfg.roads && n > 1 {
-        let mut pairs = Vec::new();
-        for i in 0..n {
-            let j = (0..n)
-                .filter(|&j| j != i)
-                .min_by(|&a, &b| starts[i].dist(starts[a]).total_cmp(&starts[i].dist(starts[b])))
-                .unwrap_or(0);
-            let p = (i.min(j), i.max(j));
-            if !pairs.contains(&p) {
-                pairs.push(p);
-            }
-        }
-        for (a, b) in pairs {
-            let wref = &world;
-            let route = world.route(start_cells[a], start_cells[b], |c| {
-                wref.passable(c).then(|| 1.0 + wref.slope(c % w, c / w) / 20.0)
-            });
-            if let Some(path) = route {
-                for c in path {
-                    let t = v2((c % w) as f32 + 0.5, (c / w) as f32 + 0.5);
-                    if starts.iter().zip(&base_r).all(|(s, r)| s.dist(t) > r - 1.0) {
-                        world.road[c] = true;
-                        world.occ[c] |= OCC_CLEAR;
-                    }
+    // 11. City streets, roads between places, and paved base pads.
+    for c in &cities {
+        let ri = c.r.ceil() as i32 + 2;
+        for y in (c.cy - ri).max(0)..(c.cy + ri + 1).min(h as i32) {
+            for x in (c.cx - ri).max(0)..(c.cx + ri + 1).min(w as i32) {
+                let i = y as usize * w + x as usize;
+                if !c.contains(x, y) || !world.passable(i) {
+                    continue;
+                }
+                world.city[i] = true;
+                world.occ[i] |= OCC_NO_DECOR;
+                if c.is_street(x, y) {
+                    world.road[i] = true;
+                    world.occ[i] |= OCC_CLEAR;
                 }
             }
         }
+    }
+    {
+        // Places to link: cities (if wanted) and bases (if roads are on).
+        let mut nodes: Vec<usize> = Vec::new();
+        let mut node_pos: Vec<V2> = Vec::new();
+        if cfg.city_roads && cities.len() + usize::from(cfg.roads) * n > 1 {
+            for c in &cities {
+                let (x, y) = world.cell_of(c.c);
+                nodes.push(world.idx(x, y));
+                node_pos.push(c.c);
+            }
+        }
+        if cfg.roads {
+            for p in 0..n {
+                if !(cfg.city_roads && city_start[p]) {
+                    nodes.push(start_cells[p]);
+                    node_pos.push(starts[p]);
+                }
+            }
+        }
+        let m = nodes.len();
+        let mut edges: Vec<(usize, usize)> = Vec::new();
+        if m > 1 {
+            // Minimum spanning tree, plus a few extra links for loops.
+            let mut in_tree = vec![false; m];
+            in_tree[0] = true;
+            for _ in 1..m {
+                let mut best = (f32::INFINITY, 0, 0);
+                for a in (0..m).filter(|&a| in_tree[a]) {
+                    for b in (0..m).filter(|&b| !in_tree[b]) {
+                        let d = node_pos[a].dist(node_pos[b]);
+                        if d < best.0 {
+                            best = (d, a, b);
+                        }
+                    }
+                }
+                in_tree[best.2] = true;
+                edges.push((best.1, best.2));
+            }
+            for a in 0..m {
+                let mut others: Vec<usize> = (0..m).filter(|&b| b != a).collect();
+                others.sort_by(|&x, &y| node_pos[a].dist(node_pos[x]).total_cmp(&node_pos[a].dist(node_pos[y])));
+                if let Some(&b) = others.get(1)
+                    && !edges.contains(&(a, b))
+                    && !edges.contains(&(b, a))
+                    && city_rng.chance(0.4)
+                {
+                    edges.push((a, b));
+                }
+            }
+        }
+        let in_base = |t: V2| starts.iter().zip(&base_r).any(|(s, r)| s.dist(t) < r - 1.0);
+        let in_plaza = |t: V2| cities.iter().any(|c| c.in_plaza(t, 0.0));
+        let mut failed = 0;
+        for (a, b) in edges {
+            let path = road_path(&world, nodes[a], nodes[b]);
+            let Some(path) = path else {
+                failed += 1;
+                continue;
+            };
+            for c in path {
+                let t = v2((c % w) as f32 + 0.5, (c / w) as f32 + 0.5);
+                if !in_base(t) && !in_plaza(t) {
+                    world.road[c] = true;
+                    world.occ[c] |= OCC_CLEAR;
+                }
+            }
+        }
+        if failed > 0 {
+            notes.push(format!("{failed} road link(s) couldn't be built: water or cliffs in the way."));
+        }
+        let keep_off = |c: usize| {
+            let t = v2((c % w) as f32 + 0.5, (c / w) as f32 + 0.5);
+            in_base(t) || in_plaza(t) || fortress.is_some_and(|f| f.on_ramp(t))
+        };
+        finish_roads(&mut world, palette(cfg.tileset).roads.bend.is_some(), keep_off);
     }
     if let Some(f) = fortress {
         for y in 0..h {
@@ -858,7 +1298,7 @@ pub fn build_terrain(cfg: &Config, st: &Starts) -> TerrainOut {
         }
     }
 
-    TerrainOut { world, starts, base_r, hover_required, connected, ramps_carved, notes }
+    TerrainOut { world, starts, base_r, hover_required, connected, ramps_carved, cities, notes }
 }
 
 /// Pin the fortress top flat and drop the ground just outside it well below,
@@ -915,6 +1355,191 @@ fn shape_fortress(world: &mut World, f: &Fortress, top: f32, others: &[(V2, f32)
             }
         }
     }
+}
+
+/// Tidy the road network for texturing: drop lone road cells and, where the
+/// tileset has no bend tile, turn each bend into a T with a one-tile spur so
+/// it can be drawn with the T-junction and road-end tiles.
+fn finish_roads(world: &mut World, has_bend: bool, keep_off: impl Fn(usize) -> bool) {
+    let (w, h) = (world.w as i32, world.h as i32);
+    let at = |world: &World, x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && world.road[(y * w + x) as usize];
+    const DIRS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            if world.road[i] && !DIRS.iter().any(|&(dx, dy)| at(world, x + dx, y + dy)) {
+                world.road[i] = false;
+            }
+        }
+    }
+    if has_bend {
+        return;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            if !at(world, x, y) {
+                continue;
+            }
+            let arms: Vec<usize> = (0..4).filter(|&k| at(world, x + DIRS[k].0, y + DIRS[k].1)).collect();
+            if arms.len() != 2 || arms[1] - arms[0] == 2 {
+                continue;
+            }
+            // Carry on straight past the bend, along the longer of the two
+            // roads if there's room, else the other.
+            let run = |k: usize| (1..8).take_while(|&s| at(world, x + DIRS[k].0 * s, y + DIRS[k].1 * s)).count();
+            let mut opts = [(arms[0] + 2) % 4, (arms[1] + 2) % 4];
+            if run(arms[0]) < run(arms[1]) {
+                opts.swap(0, 1);
+            }
+            for k in opts {
+                let (sx, sy) = (x + DIRS[k].0, y + DIRS[k].1);
+                if sx < 1 || sy < 1 || sx >= w - 1 || sy >= h - 1 {
+                    continue;
+                }
+                let j = (sy * w + sx) as usize;
+                let alone = DIRS.iter().all(|&(dx, dy)| (sx + dx, sy + dy) == (x, y) || !at(world, sx + dx, sy + dy));
+                if alone && world.passable(j) && world.occ[j] & OCC_OBJ == 0 && !keep_off(j) {
+                    world.road[j] = true;
+                    world.occ[j] |= OCC_CLEAR;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// A road between two cells: 4-connected, over walkable ground, preferring
+/// straight runs, existing roads and streets, and keeping out of city blocks.
+fn road_path(world: &World, from: usize, to: usize) -> Option<Vec<usize>> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    const DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let (w, h) = (world.w, world.h);
+    let tx = (to % w) as i32;
+    let ty = (to / w) as i32;
+    let state = |c: usize, d: usize| c * 5 + d;
+    let mut dist = vec![f32::INFINITY; w * h * 5];
+    let mut prev = vec![usize::MAX; w * h * 5];
+    let mut heap = BinaryHeap::new();
+    let s0 = state(from, 4);
+    dist[s0] = 0.0;
+    heap.push(Reverse((0u32, s0)));
+    let enter = |c: usize| -> Option<f32> {
+        if c == to {
+            return Some(1.0);
+        }
+        if !world.passable(c) {
+            return None;
+        }
+        let (x, y) = (c % w, c / w);
+        let beside = world.neighbours4(c).any(|j| world.road[j]);
+        Some(if world.road[c] {
+            0.4
+        } else if world.city[c] && !world.pad[c] {
+            5.0
+        } else {
+            1.0 + world.slope(x, y) / 25.0 + if beside { 2.0 } else { 0.0 }
+        })
+    };
+    while let Some(Reverse((_, st))) = heap.pop() {
+        let (c, d) = (st / 5, st % 5);
+        let g = dist[st];
+        if c == to {
+            let mut cells = vec![c];
+            let mut k = st;
+            while prev[k] != usize::MAX {
+                k = prev[k];
+                cells.push(k / 5);
+            }
+            cells.reverse();
+            cells.dedup();
+            return Some(cells);
+        }
+        let (x, y) = ((c % w) as i32, (c / w) as i32);
+        for (nd, (dx, dy)) in DIRS.iter().enumerate() {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                continue;
+            }
+            let nb = ny as usize * w + nx as usize;
+            let Some(step) = enter(nb) else { continue };
+            let turn = if d != 4 && d != nd { 4.0 } else { 0.0 };
+            let ng = g + step + turn;
+            let ns = state(nb, nd);
+            if ng < dist[ns] {
+                dist[ns] = ng;
+                prev[ns] = st;
+                let hcost = ((nx - tx).abs() + (ny - ty).abs()) as f32 * 0.4;
+                heap.push(Reverse(((ng + hcost).to_bits(), ns)));
+            }
+        }
+    }
+    None
+}
+
+/// Corner-cutting smoothing that keeps both ends in place.
+fn chaikin(p: &[V2]) -> Vec<V2> {
+    if p.len() < 3 {
+        return p.to_vec();
+    }
+    let mut out = vec![p[0]];
+    for s in p.windows(2) {
+        out.push(s[0] * 0.75 + s[1] * 0.25);
+        out.push(s[0] * 0.25 + s[1] * 0.75);
+    }
+    out.push(p[p.len() - 1]);
+    out
+}
+
+/// Cheapest 8-connected path over vertices from `start` to the first vertex
+/// where `goal` holds. `cost` gives the price of entering a vertex, or None
+/// if it can't be entered.
+fn cheapest_path(
+    w: usize,
+    h: usize,
+    start: usize,
+    cost: impl Fn(usize) -> Option<f32>,
+    goal: &dyn Fn(usize) -> bool,
+) -> Option<Vec<usize>> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut dist = vec![f32::INFINITY; w * h];
+    let mut prev = vec![usize::MAX; w * h];
+    let mut heap = BinaryHeap::new();
+    dist[start] = 0.0;
+    heap.push(Reverse((0u32, start)));
+    while let Some(Reverse((dbits, c))) = heap.pop() {
+        let d = f32::from_bits(dbits);
+        if d > dist[c] {
+            continue;
+        }
+        if c != start && goal(c) {
+            let mut path = vec![c];
+            let mut k = c;
+            while prev[k] != usize::MAX {
+                k = prev[k];
+                path.push(k);
+            }
+            path.reverse();
+            return Some(path);
+        }
+        let (x, y) = ((c % w) as i32, (c / w) as i32);
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                continue;
+            }
+            let nb = ny as usize * w + nx as usize;
+            let Some(step) = cost(nb) else { continue };
+            let nd = d + step * if dx != 0 && dy != 0 { std::f32::consts::SQRT_2 } else { 1.0 };
+            if nd < dist[nb] {
+                dist[nb] = nd;
+                prev[nb] = c;
+                heap.push(Reverse((nd.to_bits(), nb)));
+            }
+        }
+    }
+    None
 }
 
 fn rng_angle(rng: &mut Rng) -> f32 {

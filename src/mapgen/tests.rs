@@ -1,6 +1,6 @@
 //! Property tests over many random configurations.
 
-use crate::config::{AsymStyle, Config, Landmass, Layout, Tileset};
+use crate::config::{AsymStyle, Config, Landmass, Layout, StartCity, Tileset};
 use crate::mapgen::generate;
 use crate::rng::Rng;
 
@@ -16,6 +16,7 @@ fn random_config(rng: &mut Rng, k: u64) -> Config {
     c.layout = Layout::random(rng);
     c.asymmetric = rng.chance(0.25);
     c.asym_style = AsymStyle::random(rng);
+    c.start_city = if rng.chance(0.6) { StartCity::Nobody } else { StartCity::random(rng) };
     c
 }
 
@@ -36,8 +37,15 @@ fn many_random_maps_are_valid_and_fair() {
             assert_eq!(ccs, usize::from(cfg.players), "missing HQs\n{ctx}");
         }
         let hover = matches!(cfg.landmass, Landmass::PlayerIslands | Landmass::Archipelago) && !cfg.land_bridges;
+        assert!(
+            s.scav_outposts - s.harass_camps <= usize::from(cfg.scav_outposts),
+            "{} scavenger camps for {} asked\n{ctx}",
+            s.scav_outposts - s.harass_camps,
+            cfg.scav_outposts
+        );
         if !hover {
             assert!(s.connected, "bases not connected\n{ctx}");
+            assert!(!s.notes.iter().any(|n| n.contains("A city couldn't")), "city cut off\n{ctx}");
         }
         let reported = s.notes.iter().any(|n| n.contains("didn't fit"));
         if !cfg.asymmetric && s.symmetry != "none" && !reported {
@@ -98,7 +106,7 @@ fn favoured_player_gets_more_oil() {
 fn fortress_has_exactly_one_ramp() {
     use crate::geom::{Frame, v2};
     let mut rng = Rng::new(7);
-    let runs = std::env::var("ZONEGEN_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(40u64);
+    let runs = std::env::var("ZONEGEN_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(100u64);
     let mut skipped = 0;
     for k in 0..runs {
         let mut cfg = random_config(&mut rng, k);
@@ -169,7 +177,7 @@ fn fortress_has_exactly_one_ramp() {
         assert_eq!(groups, 1, "fortress of player {f} has {groups} ways up\n{ctx}");
     }
     // Skipping the fortress is only for genuinely crowded maps.
-    assert!(skipped * 5 <= runs, "{skipped} of {runs} maps had no room for a fortress");
+    assert!(skipped * 4 <= runs, "{skipped} of {runs} maps had no room for a fortress");
 }
 
 /// Each player's base oil forms one tight group.

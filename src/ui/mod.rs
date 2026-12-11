@@ -303,7 +303,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    fn wait(app: &mut App) {
+    pub(super) fn wait(app: &mut App) {
         for _ in 0..500 {
             app.poll_results();
             if !app.generating() && app.current.is_some() {
@@ -314,7 +314,7 @@ mod tests {
         panic!("generation timed out");
     }
 
-    fn screen(app: &App, w: u16, h: u16) -> String {
+    pub(super) fn screen(app: &App, w: u16, h: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
         t.draw(|f| draw::draw(f, app)).unwrap();
         let buf = t.backend().buffer().clone();
@@ -378,5 +378,44 @@ mod tests {
             println!("{s}");
         }
         assert!(s.contains('★'));
+    }
+}
+
+#[cfg(test)]
+mod city_ui_tests {
+    use super::*;
+    use crate::config::StartCity;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn city_options_are_reachable_and_reported() {
+        let cfg = Config {
+            cities: 3,
+            start_city: StartCity::Everybody,
+            output_dir: std::env::temp_dir().join("zonegen-ui-test2").display().to_string(),
+            ..Config::default()
+        };
+        let mut app = App::new(cfg);
+        tests::wait(&mut app);
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        // Walk down to the Cities row: its help text appears in the footer.
+        let mut found = false;
+        for _ in 0..80 {
+            app.handle_key(key(KeyCode::Down));
+            if tests::screen(&app, 150, 46).contains("Towns with a street grid") {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "Cities option not found");
+        app.handle_key(key(KeyCode::Right));
+        tests::wait(&mut app);
+        let s = tests::screen(&app, 150, 46);
+        if std::env::var_os("ZONEGEN_SHOW").is_some() {
+            println!("{s}");
+        }
+        assert!(s.contains("CITIES"));
+        assert!(s.contains("Cities "), "report line");
+        assert!(app.cfg.cities == 4);
     }
 }
